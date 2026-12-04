@@ -1,7 +1,7 @@
 +++
 title = "Why I chose FreeBSD (and where I didn't)"
 date = 2027-01-10T12:00:00+01:00
-draft = true
+draft = false
 tags = ['freebsd', 'linux', 'networking', 'opinion']
 summary = 'FreeBSD runs my routers and my switch; Debian runs the services next to them. Here is what FreeBSD does well, what it costs, and why the answer is "where it fits", not "instead of Linux".'
 ShowToc = true

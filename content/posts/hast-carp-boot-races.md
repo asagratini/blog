@@ -1,220 +1,168 @@
-+++
-title = 'When CARP, HAST and Spanning Tree meet at boot'
-date = 2026-11-08T12:00:00+01:00
-draft = false
-tags = ['freebsd', 'carp', 'hast', 'networking', 'high-availability']
-summary = 'How a 30-second spanning-tree delay made both of my FreeBSD routers MASTER, and the hastd bug I found along the way.'
-ShowToc = true
-+++
+*Updated on December 5, 2026: the first version of this post ended with `carpsync`, an rc script that waited for CARP to settle at boot. It's gone. More reboot testing turned up three real problems in the boot and shutdown sequence, one of which quietly threw away data on every failback. The section on [shutdown and boot](#shutdown-and-boot-revisited) is new, and so are the takeaways.*
 
-My home network runs on two FreeBSD routers, `altair` and `rigel`, set up as
-a highly available pair. It's more than a home network strictly needs, but it
-doubles as a lab, and it has taught me more about failure modes than any
-textbook. This post is about one of them: a race at boot time between CARP,
-HAST and the switches' spanning tree, and a FreeBSD bug I ran into while
-chasing it.
+My home network runs on two FreeBSD routers, `altair` and `rigel`, set up as a highly available pair. It's more than a home network strictly needs, but it doubles as a lab, and it has taught me more about failure modes than any textbook. This post is about some of them: a race at boot time between CARP, HAST and the switches' spanning tree, what happens around a reboot once that race is fixed, and a FreeBSD bug I ran into while chasing it all.
 
 ## The setup
 
 The two routers share their duties with two FreeBSD building blocks:
 
-- **CARP** (Common Address Redundancy Protocol) gives each network a
-  virtual IP address. One router is `MASTER` and holds it; the other is
-  `BACKUP`, ready to take over if the master stops sending advertisements.
-- **HAST** (Highly Available Storage) replicates a block device between the
-  two routers over a dedicated link. One side is `primary`, where the
-  filesystem is mounted and services such as PostgreSQL run; the other is
-  `secondary`, receiving every write.
+- **CARP** (Common Address Redundancy Protocol) gives each network a virtual IP address. One router is MASTER and holds it; the other is BACKUP, ready to take over if the master stops sending advertisements.
+- **HAST** (Highly Available Storage) replicates a block device between the two routers over a dedicated link. One side is primary, where the filesystem is mounted and services such as PostgreSQL run; the other is secondary, receiving every write.
 
-The rule that holds it together: **the CARP master must also be the HAST
-primary**, and there must only ever be one of each. A script called
-`carpcontrol`, triggered by `devd` when CARP changes state, switches HAST's
-role and starts or stops the services that live on it, much like the failover
-example in the FreeBSD Handbook.
+The rule that holds it together: the CARP master must also be the HAST primary, and there must only ever be one of each. A script called `carpcontrol`, triggered by `devd` when CARP changes state, switches HAST's role and starts or stops the services that live on it, much like the failover example in the FreeBSD Handbook.
 
-Each router connects to a UniFi USW-Aggregation switch with an LACP `lagg` of two
-10G links, and the switches run Rapid Spanning Tree (RSTP), as most managed
-switches do by default.
+Each router connects to a UniFi USW-Aggregation switch with an LACP lagg of two 10G links, and the switches run Rapid Spanning Tree (RSTP), as most managed switches do by default.
 
 ## The symptom
 
-Every so often, after rebooting one of the routers, I'd find **both of them
-`MASTER`**, both holding the virtual IPs, and, worse, **both HAST nodes
-`primary`**: a split brain, with two copies of the data diverging.
+Every so often, after rebooting one of the routers, I'd find both of them MASTER, both holding the virtual IPs, and, worse, both HAST nodes primary: a split brain, with two copies of the data diverging.
 
-Rebooting a router is precisely the moment a highly available pair is meant
-to handle gracefully, so this was the opposite of what I'd built it for.
+Rebooting a router is precisely the moment a highly available pair is meant to handle gracefully, so this was the opposite of what I'd built it for.
 
 ## What was actually happening
 
-The culprit was **spanning tree**. When a switch port comes up, a classic
-STP or RSTP port that isn't configured as an edge port goes through the
-*listening* and *learning* states before it forwards traffic. With default
-timers, that's **up to about 30 seconds**: twice the 15-second forward
-delay.
+The culprit was spanning tree. When a switch port comes up, a classic STP or RSTP port that isn't configured as an edge port goes through the listening and learning states before it forwards traffic. With default timers, that's up to about 30 seconds: twice the 15-second forward delay.
 
 During those 30 seconds:
 
-1. The rebooting router's links are up, but the switch isn't forwarding its
-   frames yet.
-2. CARP starts, hears **no advertisements** from its peer, since they're
-   being dropped by the switch, and concludes it's alone on the network.
-3. It promotes itself to `MASTER`, and the `devd` script dutifully switches
-   HAST to `primary`.
-4. When the port finally starts forwarding, there are two masters and two
-   primaries.
+1. The rebooting router's links are up, but the switch isn't forwarding its frames yet.
+2. CARP starts, hears no advertisements from its peer, since they're being dropped by the switch, and concludes it's alone on the network.
+3. It promotes itself to MASTER, and the `devd` script dutifully switches HAST to primary.
+4. When the port finally starts forwarding, there are two masters and two primaries.
 
-Nothing was wrong with CARP or HAST themselves: both did exactly what they
-were designed to do with the information they had. They just had the wrong
-information, for half a minute.
+Nothing was wrong with CARP or HAST themselves: both did exactly what they were designed to do with the information they had. They just had the wrong information, for half a minute.
 
 ## The fix: edge ports
 
-The ports facing the routers connect to **hosts**, not to other switches, so
-there's no loop for spanning tree to protect against there. Configuring them
-as **edge ports** (Cisco calls it *PortFast*) lets them forward immediately
-when the link comes up, while spanning tree keeps protecting the links
-between switches.
+The ports facing the routers connect to hosts, not to other switches, so there's no loop for spanning tree to protect against there. Configuring them as edge ports (Cisco calls it PortFast) lets them forward immediately when the link comes up, while spanning tree keeps protecting the links between switches.
 
-With that in place, CARP hears its peer from the first second after boot, the
-rebooting router comes up as `BACKUP`, and HAST stays `secondary`, which is
-how it should be.
+With that in place, CARP hears its peer from the first second after boot. Then the rebooting router comes up as BACKUP and HAST stays secondary, which is how it should be. Or so I thought: more on that below.
 
-Disabling spanning tree on those ports would work too, but edge ports keep
-some protection in case someone ever plugs a switch where a router used to
-be.
+Disabling spanning tree on those ports would work too, but edge ports keep some protection in case someone ever plugs a switch where a router used to be.
 
-## Belt and braces: waiting for CARP to settle
+## Shutdown and boot, revisited
 
-Edge ports removed the cause, but the experience left me wary of a deeper
-assumption: that the **first** CARP state a router sees after boot is the
-right one. Links negotiating LACP, a slow switch, a peer still booting: there
-are other ways for a router to spend a few seconds alone on the network.
+The first version of this post ended with `carpsync`, an rc script that started HAST as secondary at boot, waited for CARP to stay unchanged for 15 seconds, and then ran `carpcontrol` once. On shutdown it switched to BACKUP. It was meant as insurance. In practice it was a second script driving `carpcontrol` at boot and shutdown, alongside `devd`, and the real problems were elsewhere. So I removed it and tested reboots without it, logs open on both routers. Three things came out of that.
 
-So I added a small rc script, `carpsync`, that runs at boot after `devd`,
-`hastd` and the filesystems, and makes the boot-time decision deliberately
-instead of reacting to the first event:
+### devd runs one action at a time
 
-1. **Start as HAST secondary.** If the peer is already primary, it can
-   connect and keep replicating to us straight away, and `carpcontrol`
-   refuses to become primary while that connection exists.
-2. **Wait for the CARP state to settle:** the same value for 15 seconds in a
-   row, giving up after 60 seconds and using whatever it last saw.
-3. **Act once, on the settled state,** through `carpcontrol`, with a lock so
-   it can't race the `devd`-triggered runs. On shutdown, it switches cleanly
-   to `BACKUP`, so the peer takes over before the node goes away.
+After a reboot, `carpcontrol MASTER` started about two minutes late, so late that I ran it by hand. CARP had changed state on time; the event was simply waiting in line. `devd` handles events one after another and waits for each action to finish. Ahead of the CARP event sat my IPv6 address hook, which waits for duplicate address detection and then retries a dynamic DNS update with `sleep 30` between attempts. The logs gave it away: every `carpcontrol` run started in the same second the previous hook finished.
+
+The hook now runs in the background:
+
+```
+action "/opt/golang/bin/ipv6update $subsystem $address &";
+```
+
+It also returns straight away for IPv4 addresses, which it never needed:
+
+```sh
+case "$2" in *:*) ;; *) exit 0 ;; esac
+```
+
+Anything slow in `devd.conf` delays every event queued behind it, including your failover.
+
+### Hand over before hastd stops
+
+`carpsync`'s shutdown half did something useful: it handed the master role over before the router went away. Without it, `rc.shutdown` stopped `hastd` underneath a mounted primary, and the next boot started with `fsck`.
+
+FreeBSD already has a hook in the right place, with no extra rc script needed. `/etc/rc.d/local` has `KEYWORD: shutdown`, sources `/etc/rc.shutdown.local`, and comes after `hastd` in `rcorder`, so at shutdown it runs *before* `hastd` is stopped:
 
 ```sh
 #!/bin/sh
-# PROVIDE: carpsync
-# REQUIRE: devd hastd FILESYSTEMS
-# BEFORE: LOGIN
-# KEYWORD: shutdown
-. /etc/rc.subr
-name="carpsync"
-rcvar="carpsync_enable"
-start_cmd="carpsync_start"
-stop_cmd="carpsync_stop"
-
-log="local3.debug"
-hastresources="shared"
-lock="/var/run/carpcontrol.lock"
-
-carp_state()
-{
-	/sbin/ifconfig iot | /usr/bin/awk '/carp:/ { print $2; exit }'
-}
-
-carpsync_start()
-{
-	/usr/bin/logger -p $log -t $name "Boot sync: waiting for CARP state to settle"
-	# 1. Start as HAST secondary, so a live primary on the peer can connect
-	#    to us. carpcontrol MASTER waits while that connection exists.
-	for disk in ${hastresources}; do
-		/sbin/hastctl role secondary ${disk} || \
-		    /usr/bin/logger -p $log -t $name "Unable to set ${disk} to secondary at boot"
-	done
-
-	# 2. Wait for the CARP state to settle: the same value for 15 seconds
-	#    in a row, giving up after 60 seconds.
-	stable=0; last=""
-	for i in $(/usr/bin/jot 60); do
-		state=$(carp_state)
-		if [ "$state" = "$last" ]; then
-			stable=$((stable + 1))
-		else
-			stable=0
-		fi
-		last=$state
-		[ $stable -ge 15 ] && break
-		sleep 1
-	done
-
-	[ $stable -lt 15 ] && /usr/bin/logger -p $log -t $name "CARP state did not settle within 60s, using $state"
-
-	# 3. Act on the settled state: anything other than MASTER means BACKUP.
-	[ "$state" = "MASTER" ] || state="BACKUP"
-	/usr/bin/logger -p $log -t $name "Boot sync: CARP state is $state (stable for ${stable}s)"
-	/usr/bin/lockf -k $lock /usr/local/sbin/carpcontrol "$state"
-}
-
-carpsync_stop()
-{
-	/usr/bin/logger -p $log -t $name "Shutdown: switching to BACKUP"
-	/usr/bin/lockf -k $lock /usr/local/sbin/carpcontrol BACKUP
-}
-
-load_rc_config $name
-run_rc_command "$1"
+# Hand CARP and HAST over cleanly before rc.shutdown stops hastd
+/sbin/sysctl net.inet.carp.demotion=240 > /dev/null
+/usr/bin/lockf -k /var/run/carpcontrol.lock /usr/local/sbin/carpcontrol BACKUP
 ```
 
-A few seconds of extra boot time is a small price for never again having to
-untangle a HAST split brain by hand.
+Demoting CARP makes the peer preempt. Then the same `BACKUP` path that runs on any failover stops PostgreSQL, unmounts the filesystem and switches HAST to secondary. The file is sourced, not executed, so it must never `exit`.
+
+Stopping PostgreSQL, unmounting and switching roles can take longer than the default `rcshutdown_timeout` of 90 seconds. My first test was cut off at 89. `rc.conf` now gives it room:
+
+```sh
+rcshutdown_timeout="300"
+```
+
+### Never fail back onto stale data
+
+This was the serious one, and it had probably been happening for as long as the pair has existed.
+
+`altair` was the preferred router: a lower `advskew` (1 against 10), and `net.inet.carp.preempt=1`, so it always took the master role back when it returned. To see what that did to the data, I rebooted `altair` twice and checked PostgreSQL's own startup log on both routers. On startup, PostgreSQL logs when its data was last shut down, so you can see whose data each router actually opened:
+
+| Reboot | Shutdown (`altair` → `rigel`) | Boot (`rigel` → `altair`) |
+|---|---|---|
+| 1st | `rigel` starts on data "shut down at 11:04:43" ✅ | `altair` starts on the **11:04:43** data, although `rigel` ran until 11:05:44 ❌ |
+| 2nd | `rigel` starts on data "shut down at 11:06:00" ✅ | `altair` starts on the **11:06:00** data, although `rigel` ran until 11:07:00 ❌ |
+
+The shutdown handover was clean both times. The failback threw away every write `rigel` had taken while `altair` was away. The returning router preempted CARP within seconds and promoted HAST to primary on its own, stale, local disk. The resync that followed then copied that stale data over `rigel`'s.
+
+HAST can bring a returning node up to date, but only if that node rejoins as **secondary** first. Mikolaj Golub put it plainly on freebsd-fs back in 2010: *"ServerA, before setting to primary again, should be set to secondary to synchronize all changes … only after this be switched to primary, otherwise you will have split-brain."* The Handbook's failover example, which `carpcontrol` descends from, doesn't cover what happens when the old primary returns. It says itself that it "does not handle all the possible scenarios".
+
+The fix is not to fail back automatically, which is standard practice for clusters with replicated storage:
+
+- **Both routers now have the same `advskew`.** A CARP backup only preempts a master that is strictly worse, and a tie never preempts. A router that comes back stays BACKUP and its HAST resource goes to secondary. The current primary then connects to it and syncs whatever changed. Failover still works, because demotion, on shutdown or on link loss, makes the departing master worse than its peer.
+- **Failback is explicit, and only happens once HAST is in sync.** On `rigel`, cron runs `carpcontrol FAILBACK` every five minutes, under the same lock `devd` uses. It does nothing unless `rigel` is CARP MASTER and HAST reports `role: primary`, `status: complete` and `dirty: 0`. Then it demotes itself, waits for `altair` to take over, and removes the demotion again:
+
+  ```sh
+  FAILBACK)
+	still_master || exit 0
+    for disk in ${hastresources}; do
+		/sbin/hastctl list ${disk} | /usr/bin/awk '
+		    $1 == "role:"   && $2 == "primary"  { r = 1 }
+		    $1 == "status:" && $2 == "complete" { s = 1 }
+		    $1 == "dirty:"  && $2 == "0"        { d = 1 }
+		    END { exit !(r && s && d) }' || exit 0
+	done
+	/sbin/sysctl net.inet.carp.demotion=240 > /dev/null
+	for I in $(jot 30); do still_master || break; sleep 1; done
+	/sbin/sysctl net.inet.carp.demotion=-240 > /dev/null
+  ;;
+  ```
+
+  ```
+  */5 * * * * root /usr/bin/lockf -s -k -t 0 /var/run/carpcontrol.lock /usr/local/sbin/carpcontrol FAILBACK
+  ```
+
+  `status: complete` on its own is not enough: it stayed `complete` through an eight-hour full resync. `dirty:` is the field that counts down to zero.
+
+Failback now takes the planned path. `altair` is already a connected secondary with nothing left to sync, and `carpcontrol` won't promote it until the old primary's connection has gone away.
+
+<!-- TODO after the reboot test: replace this comment with the PostgreSQL "database system was shut down at" line showing altair starting on rigel's data -->
+
+### Two smaller traps
+
+- **CARP demotion adds up, and it's capped.** Writing to `net.inet.carp.demotion` adds to the current value rather than replacing it, and the advertised skew is capped at 240. A demotion of 240 left over from an earlier test silently blocked a handover: both routers sat at the cap, and ties don't preempt. Check that `sysctl net.inet.carp.demotion` reads 0 before testing anything.
+- **PF rules and addresses that don't exist yet.** At boot the master has no global IPv6 address on one interface, so a rule written as `to $unifi_net` expanded to nothing. `pfctl` rejected the whole ruleset, and the router ran with **no** PF rules until something reloaded them. Macros are plain text substitution, so wrapping the macro in parentheses makes the address dynamic. The rule then loads, and it updates by itself when the address appears:
+
+  ```
+  pass in quick on $unifi_if inet6 from <inbound> to ($unifi_net) keep state
+  ```
 
 ## The bug I found along the way
 
-While testing all of this, with plenty of reboots, I noticed something else:
-sometimes the pair came up **degraded**, with the primary working normally
-but **no replication** to the secondary at all. Everything looked fine,
-unless you checked `hastctl status` and saw the secondary wasn't receiving
-anything.
+While testing all of this, with plenty of reboots, I noticed something else: sometimes the pair came up degraded, with the primary working normally but no replication to the secondary at all. Everything looked fine, unless you checked `hastctl status` and saw the secondary wasn't receiving anything.
 
-It turned out to be a regression in `hastd`: when the two nodes started, the
-secondary's worker process could **hang forever** waiting to read the socket
-type from its peer, leaving the pair permanently degraded. That's exactly the
-kind of silent failure that's dangerous in production: everything works,
-until the day you need the secondary.
+It turned out to be a regression in `hastd`: when the two nodes started, the secondary's worker process could hang forever waiting to read the socket type from its peer, leaving the pair permanently degraded. That's exactly the kind of silent failure that's dangerous in production: everything works, until the day you need the secondary.
 
-It's tracked in
-[bug 292322](https://bugs.freebsd.org/bugzilla/show_bug.cgi?id=292322),
-"hastd failing to g_attach device on FreeBSD 15.0", and the fix shipped as
-[FreeBSD-EN-26:26.hastd](https://www.freebsd.org/security/advisories/FreeBSD-EN-26:26.hastd.asc),
-an Errata Notice that also fixes `hastctl` commands failing on empty
-responses, and uninitialized padding that could leak small amounts of data
-into HAST metadata and network messages. It's corrected in **15.1-RELEASE-p5**,
-**14.5-RELEASE-p2** and **14.4-RELEASE-p11**, so if you run HAST, a quick
-`freebsd-version -ku` is worth it.
+It's tracked in bug 292322, "hastd failing to g_attach device on FreeBSD 15.0", and the fix shipped as FreeBSD-EN-26:26.hastd, an Errata Notice that also fixes `hastctl` commands failing on empty responses, and uninitialized padding that could leak small amounts of data into HAST metadata and network messages. It's corrected in 15.1-RELEASE-p5, 14.5-RELEASE-p2 and 14.4-RELEASE-p11, so if you run HAST, a quick `freebsd-version -ku` is worth it.
 
 ## Making sure the next person doesn't hit it
 
-The spanning-tree interaction wasn't mentioned anywhere in the Handbook's
-CARP or HAST sections, and it's easy to miss, since everything works once
-the network has settled. So I submitted a small patch adding a warning to the
-CARP section, with a cross-reference from the HAST section:
-[PR 300522](https://bugs.freebsd.org/bugzilla/show_bug.cgi?id=300522).
+The spanning-tree interaction wasn't mentioned anywhere in the Handbook's CARP or HAST sections, and it's easy to miss, since everything works once the network has settled. So I submitted a small patch adding a warning to the CARP section, with a cross-reference from the HAST section: PR 300522.
 
 ## Takeaways
 
-- **High availability is mostly about boot and failure timing.** The steady
-  state is easy; the interesting bugs live in the first few seconds after a
-  reboot.
-- **Check every layer in the path.** CARP and HAST were configured correctly;
-  the problem was two layers down, in the switch.
-- **Ports facing hosts should be edge ports**, especially for anything that
-  elects a master by listening for its peer: CARP, VRRP, keepalived, and
-  friends.
-- **Decide once, on settled state.** At boot, acting on the first event is
-  fragile; waiting for the state to stay the same for a while is cheap
-  insurance.
-- **Report what you find.** A bug noticed on a home network turned into an
-  Errata Notice that protects everyone running HAST.
+- **High availability is mostly about boot, shutdown and failure timing.** The steady state is easy; the interesting bugs live in the seconds around a reboot.
+- **Check every layer in the path.** CARP and HAST were configured correctly; the first problem was two layers down, in the switch.
+- **Ports facing hosts should be edge ports,** especially for anything that elects a master by listening for its peer: CARP, VRRP, keepalived, and friends.
+- **`devd` actions run one after another.** Keep them fast, or put the slow ones in the background.
+- **Never fail back automatically onto replicated storage.** Rejoin as secondary, sync, then hand over deliberately.
+- **Check the data with the application's own evidence.** One grep for PostgreSQL's "database system was shut down at" showed what hours of `hastd` logs couldn't.
+- **Removing a script can be the fix.** `carpsync` added a moving part and didn't touch the problems that mattered.
+- **Report what you find.** A bug noticed on a home network turned into an Errata Notice that protects everyone running HAST.
+
+## References
+
+- [FreeBSD Handbook: HAST](https://docs-archive.freebsd.org/doc/11.4-RELEASE/usr/local/share/doc/freebsd/handbook/disks-hast.html)
+- [freebsd-fs: "HAST and CARP" (Mikolaj Golub, July 2010)](https://lists.freebsd.org/pipermail/freebsd-fs/2010-July/008825.html)
+- [carp(4)](https://man.freebsd.org/cgi/man.cgi?query=carp)

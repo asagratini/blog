@@ -1,3 +1,12 @@
++++
+title = 'When CARP, HAST and Spanning Tree meet at boot'
+date = 2026-11-07T12:00:00+01:00
+draft = false
+tags = ['freebsd', 'carp', 'hast', 'networking', 'high-availability']
+summary = 'How a 30-second spanning-tree delay made both of my FreeBSD routers MASTER, and the hastd bug I found along the way.'
+ShowToc = true
++++
+
 *Updated on December 5, 2026: the first version of this post ended with `carpsync`, an rc script that waited for CARP to settle at boot. It's gone. More reboot testing turned up three real problems in the boot and shutdown sequence, one of which quietly threw away data on every failback. The section on [shutdown and boot](#shutdown-and-boot-revisited) is new, and so are the takeaways.*
 
 My home network runs on two FreeBSD routers, `altair` and `rigel`, set up as a highly available pair. It's more than a home network strictly needs, but it doubles as a lab, and it has taught me more about failure modes than any textbook. This post is about some of them: a race at boot time between CARP, HAST and the switches' spanning tree, what happens around a reboot once that race is fixed, and a FreeBSD bug I ran into while chasing it all.

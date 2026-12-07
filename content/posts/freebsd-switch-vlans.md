@@ -8,7 +8,7 @@ ShowToc = true
 +++
 
 One of the machines on my network is a small FreeBSD box with four Intel
-ports that works as a switch: it connects a few hosts, carries several
+226-V ports that works as a switch: it connects a few hosts, carries several
 VLANs, and has its own management address. That's an ordinary job for a
 managed switch, and, it turns out, a surprisingly interesting one for
 FreeBSD, because the obvious approach doesn't do what a real switch does.

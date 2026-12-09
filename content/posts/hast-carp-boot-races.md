@@ -9,6 +9,8 @@ ShowToc = true
 
 *Updated on December 5, 2026: the first version of this post ended with `carpsync`, an rc script that waited for CARP to settle at boot. It's gone. More reboot testing turned up three real problems in the boot and shutdown sequence, one of which quietly threw away data on every failback. The section on [shutdown and boot](#shutdown-and-boot-revisited) is new, and so are the takeaways.*
 
+*Updated again on December 9, 2026: automatic failback is gone too, and a switch reboot showed that a short link outage must not be treated as a failover. Both are covered in the same section.*
+
 My home network runs on two FreeBSD routers, `altair` and `rigel`, set up as a highly available pair. It's more than a home network strictly needs, but it doubles as a lab, and it has taught me more about failure modes than any textbook. This post is about some of them: a race at boot time between CARP, HAST and the switches' spanning tree, what happens around a reboot once that race is fixed, and a FreeBSD bug I ran into while chasing it all.
 
 ## The setup
@@ -81,10 +83,10 @@ FreeBSD already has a hook in the right place, with no extra rc script needed. `
 #!/bin/sh
 # Hand CARP and HAST over cleanly before rc.shutdown stops hastd
 /sbin/sysctl net.inet.carp.demotion=240 > /dev/null
-/usr/bin/lockf -k /var/run/carpcontrol.lock /usr/local/sbin/carpcontrol BACKUP
+/usr/bin/lockf -k /var/run/carpcontrol.lock /usr/local/sbin/carpcontrol BACKUP force
 ```
 
-Demoting CARP makes the peer preempt. Then the same `BACKUP` path that runs on any failover stops PostgreSQL, unmounts the filesystem and switches HAST to secondary. The file is sourced, not executed, so it must never `exit`.
+Demoting CARP makes the peer preempt. Then the same `BACKUP` path that runs on any failover stops PostgreSQL, unmounts the filesystem and switches HAST to secondary. `force` tells it not to wait for CARP to settle, for reasons covered [below](#a-link-blip-is-not-a-failover). The file is sourced, not executed, so it must never `exit`.
 
 Stopping PostgreSQL, unmounting and switching roles can take longer than the default `rcshutdown_timeout` of 90 seconds. My first test was cut off at 89. `rc.conf` now gives it room:
 
@@ -110,41 +112,58 @@ HAST can bring a returning node up to date, but only if that node rejoins as **s
 The fix is not to fail back automatically, which is standard practice for clusters with replicated storage:
 
 - **Both routers now have the same `advskew`.** A CARP backup only preempts a master that is strictly worse, and a tie never preempts. A router that comes back stays BACKUP and its HAST resource goes to secondary. The current primary then connects to it and syncs whatever changed. Failover still works, because demotion, on shutdown or on link loss, makes the departing master worse than its peer.
-- **Failback is explicit, and only happens once HAST is in sync.** On `rigel`, cron runs `carpcontrol FAILBACK` every five minutes, under the same lock `devd` uses. It does nothing unless `rigel` is CARP MASTER and HAST reports `role: primary`, `status: complete` and `dirty: 0`. Then it demotes itself, waits for `altair` to take over, and removes the demotion again:
+- **Failback is manual.** Whichever router is master stays master until it's rebooted, or until I move the role by hand. Once HAST on the master is in sync, I demote the *current* master and remove the demotion after the other router has taken over:
 
   ```sh
-  FAILBACK)
-	still_master || exit 0
-    for disk in ${hastresources}; do
-		/sbin/hastctl list ${disk} | /usr/bin/awk '
-		    $1 == "role:"   && $2 == "primary"  { r = 1 }
-		    $1 == "status:" && $2 == "complete" { s = 1 }
-		    $1 == "dirty:"  && $2 == "0"        { d = 1 }
-		    END { exit !(r && s && d) }' || exit 0
-	done
-	/sbin/sysctl net.inet.carp.demotion=240 > /dev/null
-	for I in $(jot 30); do still_master || break; sleep 1; done
-	/sbin/sysctl net.inet.carp.demotion=-240 > /dev/null
-  ;;
-  ```
-
-  ```
-  */5 * * * * root /usr/bin/lockf -s -k -t 0 /var/run/carpcontrol.lock /usr/local/sbin/carpcontrol FAILBACK
+  hastctl list shared | grep dirty        # on the master: wait for 0 (0B)
+  sysctl net.inet.carp.demotion=240       # on the current master
+  sysctl net.inet.carp.demotion=-240      # same router, once the other is MASTER
   ```
 
   `status: complete` on its own is not enough: it stayed `complete` through an eight-hour full resync. `dirty:` is the field that counts down to zero.
 
-Failback now takes the planned path. `altair` is already a connected secondary with nothing left to sync, and `carpcontrol` won't promote it until the old primary's connection has gone away.
+For a few days a cron job did that automatically: every five minutes it checked for `dirty: 0` and handed the role back. It didn't last. With HAST's default `keepdirty 64`, a busy primary almost never reports exactly 0, so once it waited more than six hours for a moment that qualified. Worse, one of its handovers left the filesystem needing an `fsck` before it would mount. Failback is a decision, not an event, so it's back to being one: a router that comes back stays a synced secondary, and I move the master role when it suits me.
 
-<!-- TODO after the reboot test: replace this comment with the PostgreSQL "database system was shut down at" line showing altair starting on rigel's data -->
+<!-- TODO: replace this comment with the PostgreSQL "database system was shut down at" line from the first manual failback, showing altair starting on the data rigel had just shut down -->
 
-### Two smaller traps
+### A link blip is not a failover
+
+Rebooting the switch the routers hang off took both of `altair`'s links down for a few seconds. When the links came back, CARP did what it always does after an outage: the vhids went through INIT and BACKUP, and became MASTER again about three seconds later, once `altair` heard no other router. `rigel` was powered off at the time, so `altair` was alone and nothing should have changed.
+
+`devd` reports every one of those state changes, though, and `carpcontrol` acted on the BACKUP event: it stopped the services, PPPoE included, and then hung while switching HAST to secondary. A three-second transition had torn down the only working router, and the network stayed down until I rebooted it.
+
+Two changes fix it. A `BACKUP` event now waits for CARP to settle, and does nothing if the router is MASTER again by then:
+
+```sh
+BACKUP)
+	# A lone router passes through BACKUP for ~3s after any link outage;
+	# act only if still BACKUP once CARP has settled. "force" skips it (shutdown).
+	if [ "$2" != "force" ]; then
+		sleep 5
+		if still_master; then
+			logger -p $log -t $name "Back to CARP MASTER, skipping BACKUP teardown."
+			exit 0
+		fi
+	fi
+```
+
+The shutdown hook passes `force`, because a router that is going away must hand over right away. And the `MASTER` path no longer assumes it starts from a secondary: if HAST is already primary and the filesystem already mounted, it keeps both and only makes sure the services are running.
+
+The same pattern shows up at boot and shutdown: CARP emits a devd event for every transition, including INIT to BACKUP, and `carpcontrol` has to treat each one as a hint to check the current state rather than as an order.
+
+### Three smaller traps
 
 - **CARP demotion adds up, and it's capped.** Writing to `net.inet.carp.demotion` adds to the current value rather than replacing it, and the advertised skew is capped at 240. A demotion of 240 left over from an earlier test silently blocked a handover: both routers sat at the cap, and ties don't preempt. Check that `sysctl net.inet.carp.demotion` reads 0 before testing anything.
 - **PF rules and addresses that don't exist yet.** At boot the master has no global IPv6 address on one interface, so a rule written as `to $unifi_net` expanded to nothing. `pfctl` rejected the whole ruleset, and the router ran with **no** PF rules until something reloaded them. Macros are plain text substitution, so wrapping the macro in parentheses makes the address dynamic. The rule then loads, and it updates by itself when the address appears:
 
   ```
   pass in quick on $unifi_if inet6 from <inbound> to ($unifi_net) keep state
+  ```
+
+- **`service pf restart` flushes every state, HAST's included.** My IPv6 and DHCP hooks restarted PF whenever an address changed, and on FreeBSD the `start` half of a restart runs `pfctl -F all`. HAST's connection lost its state, its next packet wasn't a SYN, and the default-deny rule dropped it, so the pair disconnected shortly after every address change. `service pf reload` only loads the new rules and keeps existing states, which is all those hooks needed. The dedicated sync link is now also passed without state, so a flush can't cut it whatever causes one:
+
+  ```
+  pass quick on $sync_if from $sync_net to $sync_net no state
   ```
 
 ## The bug I found along the way
@@ -165,9 +184,11 @@ The spanning-tree interaction wasn't mentioned anywhere in the Handbook's CARP o
 - **Check every layer in the path.** CARP and HAST were configured correctly; the first problem was two layers down, in the switch.
 - **Ports facing hosts should be edge ports,** especially for anything that elects a master by listening for its peer: CARP, VRRP, keepalived, and friends.
 - **`devd` actions run one after another.** Keep them fast, or put the slow ones in the background.
-- **Never fail back automatically onto replicated storage.** Rejoin as secondary, sync, then hand over deliberately.
+- **Never fail back automatically onto replicated storage.** Rejoin as secondary, sync, then hand over deliberately, by hand.
+- **A state change is a hint, not an order.** CARP reports every transition, including the few seconds of BACKUP after a link outage. Check that the state has settled before tearing anything down.
+- **Reload PF, don't restart it.** A restart flushes every connection's state, including the ones your cluster depends on.
 - **Check the data with the application's own evidence.** One grep for PostgreSQL's "database system was shut down at" showed what hours of `hastd` logs couldn't.
-- **Removing a script can be the fix.** `carpsync` added a moving part and didn't touch the problems that mattered.
+- **Removing a script can be the fix.** `carpsync` added a moving part and didn't touch the problems that mattered, and the automatic failback job made things worse.
 - **Report what you find.** A bug noticed on a home network turned into an Errata Notice that protects everyone running HAST.
 
 ## References

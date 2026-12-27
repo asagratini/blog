@@ -188,13 +188,27 @@ knowing before you sit and watch one:
 It ran at 37 to 45 MB/s and finished in the early evening, after about
 twelve hours.
 
-The last step, rebuilding the mirrors with the old pools' disks, took about
-22 hours on `altair`'s SATA SSDs, between roughly 15 and 50 MB/s. SMART was
-clean, with no errors or retries in the kernel log; the drives were just
-slow at long writes. Part of that was probably my doing: `zpool destroy` and
-`labelclear` don't **TRIM**, so the drive's firmware still considered every
-block of the old pool in use, and had to make room while it wrote. Next
-time, a disk gets `trim -f` before it starts a new job.
+The last step, rebuilding the mirrors with the old pools' disks, showed
+the difference between the two routers' drives. The kernel log has both
+ends of it:
+
+```
+GEOM_MIRROR: Device nas: rebuilding provider nda1.
+GEOM_MIRROR: Device nas: rebuilding provider nda1 finished.
+```
+
+On `rigel`, a full 4 TB onto an NVMe drive took 5 hours 20 minutes, about
+205 MB/s. On `altair`, the same rebuild onto a SATA SSD took about 22
+hours, between roughly 15 and 50 MB/s. SMART was clean there, with no
+errors or retries in the kernel log: the drive is simply slow at long
+writes once its cache is full.
+
+I had first blamed the missing **TRIM**: `zpool destroy` and `labelclear`
+don't trim, so the drive's firmware still considers every block of the old
+pool in use. But `rigel`'s disk was in exactly the same state and rebuilt
+four times faster, so that's at most a small part of it. TRIMming a disk
+before it starts a new job is still good practice; it just isn't what made
+this one slow.
 
 ## Watching it
 
@@ -232,8 +246,8 @@ MASTER, and node_exporter reports it for the dashboards from the same place.
   handlers on a BACKUP need to check first.
 - **Know what HAST's numbers mean:** `dirty` on the primary, `complete` for
   the connection.
-- **TRIM before reusing an SSD,** and expect a full rebuild on consumer
-  drives to take about a day.
+- **Know your drives' sustained write speed,** not their datasheet's: a
+  full 4 TB rebuild took 5 hours on one router and 22 on the other.
 
 ## References
 

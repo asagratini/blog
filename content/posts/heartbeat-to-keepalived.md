@@ -7,6 +7,12 @@ summary = 'Replacing an unmaintained cluster manager on a two-node Debian pair: 
 ShowToc = true
 +++
 
+*Updated on December 27, 2026: this pair doesn't run Debian anymore. Both
+servers were reinstalled with FreeBSD, with CARP and ZFS replication in
+place of keepalived and DRBD; that move has [its own
+post](/posts/freebsd-services-pair/). The lessons below still hold for
+anyone running keepalived.*
+
 Two Debian servers on my network share a set of virtual IPs and a replicated
 volume: whichever node is active owns the IPs, mounts the volume and runs the
 services. For years, that was handled by **Heartbeat**, the classic Linux-HA

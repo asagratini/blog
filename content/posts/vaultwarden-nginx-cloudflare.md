@@ -7,6 +7,12 @@ summary = 'A WebSocket that never upgraded, a Cloudflare default that rewrote th
 ShowToc = true
 +++
 
+*Updated on December 27, 2026: Vaultwarden no longer runs in Podman on
+Debian. It now runs from the FreeBSD package on a pair of FreeBSD servers,
+started and stopped by CARP's failover script like the other services there
+([details here](/posts/freebsd-services-pair/)). The three problems below
+all lived in nginx and Cloudflare, and still apply as written.*
+
 Vaultwarden is a lightweight, self-hosted server compatible with the
 Bitwarden clients. Getting it running took me five minutes. Getting it to
 actually work through my reverse proxy and Cloudflare took the rest of the

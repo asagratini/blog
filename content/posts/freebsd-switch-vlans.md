@@ -7,6 +7,14 @@ summary = 'Turning a FreeBSD box into a VLAN-aware switch with a native VLAN on 
 ShowToc = true
 +++
 
+*Updated on December 27, 2026: a `vlanfilter` bridge has one limit worth
+knowing on FreeBSD 15: a CARP address on one of its VLAN interfaces answers
+ARP but never receives unicast traffic
+([bug 296106](https://bugs.freebsd.org/bugzilla/show_bug.cgi?id=296106)).
+A patch is under review, and it fixed the problem in my tests. Until it
+ships, hosts that need CARP on a VLAN, like my services pair, stay on the
+netgraph script.*
+
 One of the machines on my network is a small FreeBSD box with four Intel
 226-V ports that works as a switch: it connects a few hosts, carries several
 VLANs, and has its own management address. That's an ordinary job for a
@@ -434,6 +442,8 @@ on the native VLAN reached it immediately.
 - **On FreeBSD 14, netgraph does it properly,** with `ng_vlan`'s `nomatch`
   hook sending untagged traffic to the native VLAN's bridge.
 - **On FreeBSD 15, use a `vlanfilter` bridge:** one bridge, per-port
-  `untagged` and `tagged` settings, and far less to maintain.
+  `untagged` and `tagged` settings, and far less to maintain. The exception,
+  until bug 296106 is fixed: CARP on a VLAN interface, where netgraph still
+  wins.
 - **Put host addresses on VLAN interfaces** (`switch.10`), never on a
   VLAN-filtering bridge itself.

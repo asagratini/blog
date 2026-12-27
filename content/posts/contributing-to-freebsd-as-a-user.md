@@ -18,9 +18,10 @@ Here are four examples, each a different kind of contribution.
 ## 1. A bug in hastd, and an Errata Notice
 
 My routers replicate a disk with **HAST**, FreeBSD's block-level
-replication, which keeps a PostgreSQL database available across both
-routers. After an upgrade to a more recent FreeBSD -RELEASE, replication stopped working:
-the secondary side hung while setting up its connection, reading the socket type.
+replication, which back then kept a PostgreSQL database available across
+both routers. After an upgrade to a more recent FreeBSD -RELEASE,
+replication stopped working: the secondary side hung while setting up its
+connection, reading the socket type.
 
 The first step was finding out whether it was me. Searching FreeBSD's
 Bugzilla turned up **bug 292322**, "hastd failing to g_attach device on

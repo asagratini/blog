@@ -3,13 +3,17 @@ title = 'Running a home network with Ansible: inventory, secrets, push-to-deploy
 date = 2026-12-13T12:00:00+01:00
 draft = false
 tags = ['ansible', 'automation', 'freebsd', 'linux', 'homelab']
-summary = 'Two FreeBSD routers, a FreeBSD switch and a Linux HA pair, all configured from one Git repository: how it is organized, how secrets stay out of it, and how a push becomes a deployment.'
+summary = 'Two FreeBSD routers, a FreeBSD switch and a FreeBSD services pair, all configured from one Git repository: how it is organized, how secrets stay out of it, and how a push becomes a deployment.'
 ShowToc = true
 +++
 
+*Updated on December 27, 2026: the Debian pair became a FreeBSD pair
+([here's how](/posts/freebsd-services-pair/)), so the `linuxha` playbook,
+templates and group are now `services`. Everything else below is unchanged.*
+
 Everything on my home network that isn't a phone or a laptop is configured
 from a single Git repository: two FreeBSD routers in a CARP pair, a FreeBSD
-box working as a switch, and two Debian servers in a keepalived pair. No host
+box working as a switch, and two FreeBSD servers in a CARP pair. No host
 is configured by hand anymore, at least not for long: anything changed
 manually gets overwritten by the next run, which is exactly the point.
 
@@ -52,11 +56,11 @@ ansible-playbook/
 ├── host_vars/
 ├── routers_playbook.yaml
 ├── switches_playbook.yaml
-├── linux_ha_playbook.yaml
+├── services_playbook.yaml
 ├── templates/
 │   ├── routers/     # files only the routers get
 │   ├── switches/
-│   ├── linuxha/
+│   ├── services/
 │   └── shared/      # files every FreeBSD host gets
 └── checks.sh
 ```
@@ -73,7 +77,7 @@ router1 ansible_host=router1.example.com
 router2 ansible_host=router2.example.com
 [switches]
 switch1 ansible_host=switch1.example.com
-[linuxha]
+[services]
 server1 ansible_host=server1.example.com
 server2 ansible_host=server2.example.com
 ```
@@ -145,8 +149,9 @@ deploying empty password files.
 ## Push to deploy
 
 Deployments start with `git push`. GitHub sends a webhook, which reaches a
-small receiver on the Linux pair through the reverse proxy, at an address that
-follows the active node. The receiver then:
+small receiver in a jail on one of the services hosts, through the reverse
+proxy, with an identical receiver on the other host as its backup. The
+receiver then:
 
 1. pulls the repository into a local clone;
 2. fetches Vault's unseal keys and login credentials from AWS Parameter

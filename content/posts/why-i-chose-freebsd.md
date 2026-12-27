@@ -3,16 +3,16 @@ title = "Why I chose FreeBSD (and where I didn't)"
 date = 2027-01-10T12:00:00+01:00
 draft = false
 tags = ['freebsd', 'linux', 'networking', 'opinion']
-summary = 'FreeBSD runs my routers and my switch; Debian runs the services next to them. Here is what FreeBSD does well, what it costs, and why the answer is "where it fits", not "instead of Linux".'
+summary = 'FreeBSD runs my routers, my switch and my services pair; Linux runs the one thing that only ships for Linux. Here is what FreeBSD does well, what it costs, and why the answer is "where it fits", not "instead of Linux".'
 ShowToc = true
 +++
 
-Posts called "Why I chose X" are usually advocacy. This one tries not to
-be. FreeBSD runs the most important machines on my home network, two
-routers in a high-availability pair and a box working as a switch, and it
-has earned that place. It also took me some time to get all the
-configuration right, and there are a few things it simply doesn't do well.
-Both sides belong in the answer.
+Posts called "Why I chose X" are usually advocacy. This one tries not to be.
+FreeBSD runs the most important machines on my home network, two routers in
+a high-availability pair, a box working as a switch and, since December, the
+pair of servers next to them, and it has earned that place. It also took me
+some time to get all the configuration right, and there are a few things it
+simply doesn't do well. Both sides belong in the answer.
 
 ## What works
 
@@ -59,7 +59,7 @@ Everything my routers rely on ships in the base system:
 
 - **pf**, the firewall, with tables I update from scripts;
 - **CARP**, for the shared addresses that move between the two routers;
-- **HAST**, which replicates a disk between them for the database;
+- **HAST**, which replicates disks between them, today for the NAS;
 - **VLAN-filtering bridges** (new in FreeBSD 15) and **netgraph**, which
   together turned a small box into a proper switch.
 
@@ -100,10 +100,12 @@ keeps the user base smaller.
 
 I feel that loop in three ways:
 
-- **Software built around containers.** Several things I run are
-  distributed as Linux container images, with no FreeBSD equivalent.
-  That's a big part of why some of my services run on a pair of Debian
-  machines next to the routers.
+- **Software built around containers.** Some things I run are
+  distributed as Linux container images, with no FreeBSD equivalent. For
+  years that kept a pair of Debian machines next to the routers. Once
+  everything on them was available as a FreeBSD package, they moved too;
+  what's left on Linux is UniFi OS Server, on a Raspberry Pi, because it
+  only ships for Linux.
 - **Searching for answers.** For an obscure problem, the Linux results
   come in pages; the FreeBSD ones, sometimes in a single forum thread from
   years ago.
@@ -121,9 +123,10 @@ best**: machines whose whole job is networking, where a coherent,
 predictable system with pf, CARP, HAST and ZFS built in is exactly what I
 want, and where the software I need is all there.
 
-For services distributed as Linux containers, Debian, or any stable Linux
-distribution, is the better tool, and that's what runs them. The two sit side by side on the same network,
-each doing what it's good at.
+For software that only ships as Linux containers, Linux is the better
+tool, and that's what runs it. Everything else ended up on FreeBSD, not by
+decree, but one service at a time, as each one fit. The two still sit side
+by side on the same network, each doing what it's good at.
 
 ## Takeaways
 

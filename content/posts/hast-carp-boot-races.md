@@ -11,6 +11,8 @@ ShowToc = true
 
 *Updated again on December 9, 2026: automatic failback is gone too, and a switch reboot showed that a short link outage must not be treated as a failover. Both are covered in the same section.*
 
+*Updated on December 27, 2026: PostgreSQL no longer runs on the routers. It moved to a separate pair of FreeBSD servers, which replicate with ZFS instead of HAST ([more on that here](/posts/freebsd-services-pair/)). The routers' HAST now carries the NAS, on a resource of its own over a gmirror ([here](/posts/nas-gmirror-hast/)), and `shared` will be retired. The boot and shutdown lessons below are unchanged; the PostgreSQL logs they quote are from when it still lived on the routers.*
+
 My home network runs on two FreeBSD routers, `altair` and `rigel`, set up as a highly available pair. It's more than a home network strictly needs, but it doubles as a lab, and it has taught me more about failure modes than any textbook. This post is about some of them: a race at boot time between CARP, HAST and the switches' spanning tree, what happens around a reboot once that race is fixed, and a FreeBSD bug I ran into while chasing it all.
 
 ## The setup

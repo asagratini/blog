@@ -229,7 +229,41 @@ MASTER, and node_exporter reports it for the dashboards from the same place.
 
 ## The failover test
 
-<!-- TODO: the failover test from "Sunday after the sync": a large write from an NFS client while demoting the MASTER, how long the dd paused, carp.log on the new MASTER, and \\nas and DLNA answering from it -->
+With both mirrors complete and HAST in sync, I started a 5 GB `dd` onto
+the NAS from an NFS client and demoted `rigel` while it ran:
+
+```sh
+sysctl net.inet.carp.demotion=240
+```
+
+The `dd` paused for two or three seconds and carried on to the end, with no
+errors and no remount. `altair`'s `carp.log` shows the whole handover:
+
+```
+15:48:04 Switching to MASTER provider for Carp
+15:48:04 Switching to primary provider for nas shared.
+15:48:28 Role for HAST resources nas shared switched to primary.
+15:48:28 Mounting disks.
+15:48:28 Starting mountd
+15:48:28 Starting nfsd
+15:48:28 Starting samba_server
+15:48:29 Starting minidlna
+15:48:29 Starting transmission
+15:48:29 Starting mpd5
+15:48:29 altair successfully moved to Carp MASTER
+```
+
+From CARP's transition to the last service, it took 25 seconds, and 24 of
+them went into switching the two HAST resources to primary. Mounting and
+starting everything took about a second. The client saw much less than 25
+seconds of it, most likely because its own write cache absorbed the gap:
+with a hard mount, it simply waited for the server to come back, which is
+exactly the point.
+
+<!-- TODO: confirm that \\nas and DLNA answered from altair after the handover -->
+
+The 24 seconds in HAST's role switch are the one part worth a closer look
+later.
 
 ## Takeaways
 
